@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""Download recent global NASA FIRMS active-fire CSV products into data/fires.json."""
+import csv, io, json, os, sys
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+MAP_KEY = os.environ.get("FIRMS_MAP_KEY", "").strip()
+PRODUCTS = ["VIIRS_SNPP_NRT", "VIIRS_NOAA20_NRT", "VIIRS_NOAA21_NRT", "MODIS_NRT"]
+OUT = Path("data/fires.json")
+
+def download(product: str) -> list[dict]:
+    url = f"https://firms.modaps.eosdis.nasa.gov/api/area/csv/{MAP_KEY}/{product}/world/2"
+    req = Request(url, headers={"User-Agent": "WildfireWatch/1.0 (GitHub Actions)"})
+    with urlopen(req, timeout=60) as response:
+        raw = response.read().decode("utf-8-sig")
+    if not raw.strip():
+        raise RuntimeError(f"{product}: NASA returned an empty response")
+    reader = csv.DictReader(io.StringIO(raw))
+    if not reader.fieldnames or not {"latitude", "longitude"}.issubset(set(reader.fieldnames)):
+        raise RuntimeError(f"{product}: unexpected CSV schema: {reader.fieldnames}")
+    rows = []
+    for row in reader:
+        try:
+            row["latitude"] = float(row["latitude"])
+            row["longitude"] = float(row["longitude"])
+        except (TypeError, ValueError):
+            continue
+        row["satellite"] = product
+        rows.append(row)
+    return rows
+
+def main() -> None:
+    if not MAP_KEY:
+        sys.exit("Missing FIRMS_MAP_KEY. Add it under Settings → Secrets and variables → Actions.")
+    all_rows, errors = [], []
+    for product in PRODUCTS:
+        try:
+            rows = download(product)
+            print(f"{product}: {len(rows)} observations")
+            all_rows.extend(rows)
+        except (HTTPError, URLError, TimeoutError, RuntimeError) as exc:
+            errors.append(f"{product}: {exc}")
+    if not all_rows:
+        sys.exit("No observations downloaded. " + " | ".join(errors))
+    unique = {}
+    for row in all_rows:
+        key = (row.get("satellite"), row.get("latitude"), row.get("longitude"), row.get("acq_date"), row.get("acq_time"))
+        unique[key] = row
+    OUT.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"generated_at": datetime.now(timezone.utc).isoformat(), "source": "NASA FIRMS Area API", "products": PRODUCTS, "count": len(unique), "fires": list(unique.values()), "warnings": errors}
+    OUT.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+    print(f"Wrote {len(unique)} unique observations to {OUT}")
+    if errors:
+        print("Warnings: " + " | ".join(errors))
+
+if __name__ == "__main__":
+    main()
