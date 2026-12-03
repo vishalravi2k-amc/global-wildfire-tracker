@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Download recent global NASA FIRMS active-fire CSV products into data/fires.json."""
+"""Download seven recent days of global NASA FIRMS active-fire CSV products."""
 import csv, io, json, os, sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -10,8 +10,9 @@ MAP_KEY = os.environ.get("FIRMS_MAP_KEY", "").strip()
 PRODUCTS = ["VIIRS_SNPP_NRT", "VIIRS_NOAA20_NRT", "VIIRS_NOAA21_NRT", "MODIS_NRT"]
 OUT = Path("data/fires.json")
 
-def download(product: str) -> list[dict]:
-    url = f"https://firms.modaps.eosdis.nasa.gov/api/area/csv/{MAP_KEY}/{product}/world/2"
+def download(product: str, day_range: int, date: str | None = None) -> list[dict]:
+    suffix = f"/{date}" if date else ""
+    url = f"https://firms.modaps.eosdis.nasa.gov/api/area/csv/{MAP_KEY}/{product}/world/{day_range}{suffix}"
     req = Request(url, headers={"User-Agent": "WildfireWatch/1.0 (GitHub Actions)"})
     with urlopen(req, timeout=60) as response:
         raw = response.read().decode("utf-8-sig")
@@ -35,10 +36,13 @@ def main() -> None:
     if not MAP_KEY:
         sys.exit("Missing FIRMS_MAP_KEY. Add it under Settings → Secrets and variables → Actions.")
     all_rows, errors = [], []
+    older_start = (datetime.now(timezone.utc).date() - timedelta(days=6)).isoformat()
     for product in PRODUCTS:
         try:
-            rows = download(product)
-            print(f"{product}: {len(rows)} observations")
+            # NASA limits each Area API request to five days. Combine 5 recent
+            # days with the 2 preceding days for the dashboard's full 7-day window.
+            rows = download(product, 5) + download(product, 2, older_start)
+            print(f"{product}: {len(rows)} observations across seven days")
             all_rows.extend(rows)
         except (HTTPError, URLError, TimeoutError, RuntimeError) as exc:
             errors.append(f"{product}: {exc}")
